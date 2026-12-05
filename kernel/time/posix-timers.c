@@ -194,6 +194,7 @@ static int posix_timer_add(struct k_itimer *timer, int req_id)
 static int posix_get_realtime_timespec(clockid_t which_clock, struct timespec64 *tp)
 {
 	ktime_get_real_ts64(tp);
+	timens_add_realtime(tp);
 	return 0;
 }
 
@@ -236,6 +237,7 @@ static int posix_get_monotonic_raw(clockid_t which_clock, struct timespec64 *tp)
 static int posix_get_realtime_coarse(clockid_t which_clock, struct timespec64 *tp)
 {
 	ktime_get_coarse_real_ts64(tp);
+	timens_add_realtime(tp);
 	return 0;
 }
 
@@ -268,6 +270,7 @@ static ktime_t posix_get_boottime_ktime(const clockid_t which_clock)
 static int posix_get_tai_timespec(clockid_t which_clock, struct timespec64 *tp)
 {
 	ktime_get_clocktai_ts64(tp);
+	timens_add_realtime(tp);
 	return 0;
 }
 
@@ -1355,20 +1358,8 @@ SYSCALL_DEFINE2(clock_getres_time32, clockid_t, which_clock,
 #endif
 
 /*
- * sys_clock_nanosleep() for CLOCK_REALTIME and CLOCK_TAI
- */
-static int common_nsleep(const clockid_t which_clock, int flags,
-			 const struct timespec64 *rqtp)
-{
-	ktime_t texp = timespec64_to_ktime(*rqtp);
-
-	return hrtimer_nanosleep(texp, flags & TIMER_ABSTIME ?
-				 HRTIMER_MODE_ABS : HRTIMER_MODE_REL,
-				 which_clock);
-}
-
-/*
- * sys_clock_nanosleep() for CLOCK_MONOTONIC and CLOCK_BOOTTIME
+ * sys_clock_nanosleep() for CLOCK_REALTIME, CLOCK_TAI, CLOCK_MONOTONIC and
+ * CLOCK_BOOTTIME
  *
  * Absolute nanosleeps for these clocks are time-namespace adjusted.
  */
@@ -1447,7 +1438,7 @@ static const struct k_clock clock_realtime = {
 	.clock_get_ktime	= posix_get_realtime_ktime,
 	.clock_set		= posix_clock_realtime_set,
 	.clock_adj		= posix_clock_realtime_adj,
-	.nsleep			= common_nsleep,
+	.nsleep			= common_nsleep_timens,
 	.timer_create		= common_timer_create,
 	.timer_set		= common_timer_set,
 	.timer_get		= common_timer_get,
@@ -1496,7 +1487,7 @@ static const struct k_clock clock_tai = {
 	.clock_getres		= posix_get_hrtimer_res,
 	.clock_get_ktime	= posix_get_tai_ktime,
 	.clock_get_timespec	= posix_get_tai_timespec,
-	.nsleep			= common_nsleep,
+	.nsleep			= common_nsleep_timens,
 	.timer_create		= common_timer_create,
 	.timer_set		= common_timer_set,
 	.timer_get		= common_timer_get,

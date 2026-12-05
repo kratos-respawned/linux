@@ -38,6 +38,7 @@
 
 #include <linux/uaccess.h>
 #include <linux/compat.h>
+#include <linux/time_namespace.h>
 #include <asm/unistd.h>
 
 #include <generated/timeconst.h>
@@ -144,6 +145,7 @@ SYSCALL_DEFINE2(gettimeofday, struct __kernel_old_timeval __user *, tv,
 		struct timespec64 ts;
 
 		ktime_get_real_ts64(&ts);
+		timens_add_realtime(&ts);
 		if (put_user(ts.tv_sec, &tv->tv_sec) ||
 		    put_user(ts.tv_nsec / 1000, &tv->tv_usec))
 			return -EFAULT;
@@ -173,6 +175,9 @@ int do_sys_settimeofday64(const struct timespec64 *tv, const struct timezone *tz
 
 	if (tv && !timespec64_valid_settod(tv))
 		return -EINVAL;
+
+	if (!timens_may_set_realtime())
+		return -EPERM;
 
 	error = security_settime64(tv, tz);
 	if (error)
