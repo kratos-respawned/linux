@@ -20,6 +20,7 @@
 #include <linux/posix_acl.h>
 #include <linux/security.h>
 #include <linux/types.h>
+#include <linux/fsnotify.h>
 #include <linux/kernel.h>
 
 static bool __read_mostly allow_sys_admin_access;
@@ -1758,10 +1759,261 @@ static int fuse_dir_fsync(struct file *file, loff_t start, loff_t end,
 	return err;
 }
 
+static void fuse_host_cache_of(struct dentry *entry,
+			       struct fuse_host_cached *cached)
+{
+	struct timespec64 mtime, ctime;
+	struct inode *inode;
+
+	memset(cached, 0, sizeof(*cached));
+	if (!entry)
+		return;
+	if (d_really_is_negative(entry)) {
+		cached->state = FUSE_HOST_CACHED_MISSING;
+		return;
+	}
+	inode = d_inode(entry);
+	mtime = inode_get_mtime(inode);
+	ctime = inode_get_ctime(inode);
+	cached->state = FUSE_HOST_CACHED_PRESENT;
+	cached->nodeid = get_node_id(inode);
+	cached->size = i_size_read(inode);
+	cached->mtime = mtime.tv_sec;
+	cached->mtimensec = mtime.tv_nsec;
+	cached->ctime = ctime.tv_sec;
+	cached->ctimensec = ctime.tv_nsec;
+	cached->mode = inode->i_mode;
+	cached->uid = from_kuid(&init_user_ns, inode->i_uid);
+	cached->gid = from_kgid(&init_user_ns, inode->i_gid);
+}
+
+static struct dentry *fuse_cached_child(struct dentry *dir, struct qstr *name)
+{
+	if (!name->len || name->len > NAME_MAX ||
+	    (name->name[0] == '.' &&
+	     (name->len == 1 || (name->len == 2 && name->name[1] == '.'))))
+		return ERR_PTR(-EINVAL);
+
+	name->hash = full_name_hash(dir, name->name, name->len);
+	return d_lookup(dir, name);
+}
+
+/*
+ * Walk to the parent of the changed name.  Directories nobody here has
+ * looked at are only looked up when something watches this filesystem.
+ */
+static struct dentry *fuse_host_change_dir(struct dentry *dir, char **path,
+					   bool lookup)
+{
+	char *slash;
+
+	dget(dir);
+	while ((slash = strchr(*path, '/'))) {
+		struct qstr name = QSTR_LEN(*path, slash - *path);
+		struct dentry *child = fuse_cached_child(dir, &name);
+
+		if (!child && lookup)
+			child = lookup_noperm_unlocked(&name, dir);
+		dput(dir);
+		if (IS_ERR_OR_NULL(child))
+			return child ?: ERR_PTR(-ENOENT);
+		if (!d_can_lookup(child)) {
+			dput(child);
+			return ERR_PTR(-ENOENT);
+		}
+		dir = child;
+		*path = slash + 1;
+	}
+	return dir;
+}
+
+static long fuse_host_snapshot(struct dentry *dir, struct qstr *name,
+			       struct fuse_host_cached *cached)
+{
+	struct dentry *old = fuse_cached_child(dir, name);
+	struct inode *inode;
+
+	if (IS_ERR(old))
+		return PTR_ERR(old);
+	fuse_host_cache_of(old, cached);
+	fuse_dir_changed(d_inode(dir));
+	if (!old)
+		return 0;
+
+	fuse_invalidate_entry_cache(old);
+	if (d_really_is_positive(old)) {
+		inode = d_inode(old);
+		fuse_invalidate_attr(inode);
+		if (S_ISREG(inode->i_mode))
+			invalidate_inode_pages2(inode->i_mapping);
+	}
+	dput(old);
+	return 0;
+}
+
+/* Like the last unlink of a local file, the inode reports IN_DELETE_SELF. */
+static void fuse_host_unlinked(struct inode *inode)
+{
+	bool dead;
+
+	inode_lock(inode);
+	if (S_ISDIR(inode->i_mode))
+		clear_nlink(inode);
+	else if (inode->i_nlink)
+		drop_nlink(inode);
+	inode_unlock(inode);
+
+	spin_lock(&inode->i_lock);
+	dead = !inode->i_nlink && hlist_empty(&inode->i_dentry);
+	spin_unlock(&inode->i_lock);
+	if (dead)
+		fsnotify_inoderemove(inode);
+}
+
+static void fuse_host_changed_in_place(struct dentry *entry,
+				       struct fuse_host_cached *was,
+				       struct fuse_host_cached *now)
+{
+	bool owner = was->mode != now->mode || was->uid != now->uid ||
+		     was->gid != now->gid;
+	bool content = was->mtime != now->mtime ||
+		       was->mtimensec != now->mtimensec ||
+		       was->size != now->size;
+	bool attr = owner || was->ctime != now->ctime ||
+		    was->ctimensec != now->ctimensec;
+
+	if (S_ISDIR(now->mode)) {
+		if (owner)
+			fsnotify_dentry(entry, FS_ATTRIB);
+	} else if (S_ISREG(now->mode) && (content || !attr)) {
+		fsnotify_dentry(entry, FS_MODIFY);
+		fsnotify_dentry(entry, FS_CLOSE_WRITE);
+	} else {
+		fsnotify_dentry(entry, FS_ATTRIB);
+	}
+}
+
+/*
+ * Report the difference between what was cached for a name before the
+ * change and a fresh lookup as the events a local filesystem would have
+ * sent.  Returns whether a new directory was reported to a watcher.
+ */
+static long fuse_host_report(struct dentry *dir, struct qstr *name,
+			     struct fuse_host_change *change)
+{
+	struct fuse_conn *fc = get_fuse_conn_super(dir->d_sb);
+	struct fuse_host_cached *was = &change->cached, now;
+	struct inode *parent = d_inode(dir), *old = NULL, *is;
+	struct dentry *new;
+	u32 was_dir, is_dir;
+	bool new_dir = false;
+
+	new = lookup_noperm_unlocked(name, dir);
+	if (IS_ERR(new))
+		return PTR_ERR(new);
+	fuse_host_cache_of(new, &now);
+	is = d_really_is_positive(new) ? d_inode(new) : NULL;
+	if (was->state == FUSE_HOST_CACHED_PRESENT && was->nodeid != now.nodeid)
+		old = fuse_ilookup(fc, was->nodeid, NULL);
+	was_dir = (was->state == FUSE_HOST_CACHED_PRESENT ?
+		   S_ISDIR(was->mode) : change->flags & FUSE_HOST_CHANGE_DIR) ?
+		  FS_ISDIR : 0;
+	is_dir = is && S_ISDIR(is->i_mode) ? FS_ISDIR : 0;
+
+	if ((change->flags & FUSE_HOST_CHANGE_MOVED_FROM) && !is) {
+		if (!change->cookie)
+			change->cookie = fsnotify_get_cookie();
+		fsnotify_name(FS_MOVED_FROM | was_dir, old ?: parent,
+			      FSNOTIFY_EVENT_INODE, parent, name,
+			      change->cookie);
+		if (old)
+			fsnotify_inode(old, FS_MOVE_SELF);
+	} else if ((change->flags & FUSE_HOST_CHANGE_MOVED_TO) && is &&
+		   now.nodeid != was->nodeid) {
+		if (old)
+			fuse_host_unlinked(old);
+		fsnotify_name(FS_MOVED_TO | is_dir, is, FSNOTIFY_EVENT_INODE,
+			      parent, name, change->cookie);
+		new_dir = is_dir;
+	} else if (is && now.nodeid == was->nodeid &&
+		   !((change->flags & FUSE_HOST_CHANGE_NEW_DIR) && is_dir)) {
+		fuse_host_changed_in_place(new, was, &now);
+	} else {
+		/* A lookup between two batches may have seen the name gone. */
+		if (!is)
+			fsnotify_name(FS_DELETE | was_dir, old ?: parent,
+				      FSNOTIFY_EVENT_INODE, parent, name, 0);
+		if (old)
+			fuse_host_unlinked(old);
+		/* A new directory another process found first is still new. */
+		if (is) {
+			fsnotify_name(FS_CREATE | is_dir, new,
+				      FSNOTIFY_EVENT_DENTRY, parent, name, 0);
+			if (S_ISREG(is->i_mode)) {
+				if (i_size_read(is))
+					fsnotify_dentry(new, FS_MODIFY);
+				fsnotify_dentry(new, FS_CLOSE_WRITE);
+			}
+			new_dir = is_dir;
+		}
+	}
+	iput(old);
+	dput(new);
+	return new_dir && rcu_access_pointer(parent->i_fsnotify_marks);
+}
+
+static long fuse_host_change(struct file *file, void __user *argp)
+{
+	struct fuse_host_change change;
+	bool snapshot, watched;
+	struct dentry *dir;
+	struct qstr name;
+	char *path, *last;
+	long ret;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (copy_from_user(&change, argp, sizeof(change)))
+		return -EFAULT;
+	path = strndup_user(u64_to_user_ptr(change.path), PATH_MAX);
+	if (IS_ERR(path))
+		return PTR_ERR(path);
+
+	snapshot = change.flags & FUSE_HOST_CHANGE_SNAPSHOT;
+	watched = fsnotify_sb_has_watchers(file_inode(file)->i_sb);
+	ret = 0;
+	if (snapshot)
+		memset(&change.cached, 0, sizeof(change.cached));
+	else if (!watched)
+		goto out_free;
+
+	last = path;
+	dir = fuse_host_change_dir(file->f_path.dentry, &last, !snapshot);
+	if (IS_ERR(dir)) {
+		ret = PTR_ERR(dir);
+		goto out_copy;
+	}
+	name = QSTR(last);
+	if (snapshot)
+		ret = fuse_host_snapshot(dir, &name, &change.cached);
+	else
+		ret = fuse_host_report(dir, &name, &change);
+	dput(dir);
+out_copy:
+	if (copy_to_user(argp, &change, sizeof(change)))
+		ret = -EFAULT;
+out_free:
+	kfree(path);
+	return ret;
+}
+
 static long fuse_dir_ioctl(struct file *file, unsigned int cmd,
 			    unsigned long arg)
 {
 	struct fuse_conn *fc = get_fuse_conn(file->f_mapping->host);
+
+	if (cmd == FUSE_IOC_HOST_CHANGE)
+		return fuse_host_change(file, (void __user *)arg);
 
 	/* FUSE_IOCTL_DIR only supported for API version >= 7.18 */
 	if (fc->minor < 18)
