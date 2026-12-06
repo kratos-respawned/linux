@@ -132,7 +132,9 @@ void fuse_invalidate_attr(struct inode *inode)
 
 static void fuse_dir_changed(struct inode *dir)
 {
-	fuse_invalidate_attr(dir);
+	/* An entry coming or going never changes the directory's mode or owner. */
+	fuse_invalidate_attr_mask(dir, STATX_BASIC_STATS &
+				  ~(STATX_TYPE | STATX_MODE | STATX_UID | STATX_GID));
 	inode_maybe_inc_iversion(dir, false);
 }
 
