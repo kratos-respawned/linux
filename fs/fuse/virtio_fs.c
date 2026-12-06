@@ -55,6 +55,7 @@ struct virtio_fs_vq {
 	struct fuse_dev *fud;
 	bool connected;
 	long in_flight;
+	u64 requests;
 	struct completion in_flight_zero; /* No inflight requests */
 	struct kobject *kobj;
 	char name[VQ_NAME_LEN];
@@ -161,6 +162,7 @@ static inline struct virtio_fs_vq *vq_to_fsvq(struct virtqueue *vq)
 static inline void inc_in_flight_req(struct virtio_fs_vq *fsvq)
 {
 	fsvq->in_flight++;
+	WRITE_ONCE(fsvq->requests, fsvq->requests + 1);
 }
 
 /* Should be called with fsvq->lock held. */
@@ -182,8 +184,23 @@ static ssize_t tag_show(struct kobject *kobj,
 
 static struct kobj_attribute virtio_fs_tag_attr = __ATTR_RO(tag);
 
+static ssize_t requests_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
+{
+	struct virtio_fs *fs = container_of(kobj, struct virtio_fs, kobj);
+	u64 requests = 0;
+	unsigned int i;
+
+	for (i = 0; i < fs->nvqs; i++)
+		requests += READ_ONCE(fs->vqs[i].requests);
+	return sysfs_emit(buf, "%llu\n", requests);
+}
+
+static struct kobj_attribute virtio_fs_requests_attr = __ATTR_RO(requests);
+
 static struct attribute *virtio_fs_attrs[] = {
 	&virtio_fs_tag_attr.attr,
+	&virtio_fs_requests_attr.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(virtio_fs);
