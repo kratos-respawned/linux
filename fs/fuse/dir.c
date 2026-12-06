@@ -213,7 +213,8 @@ static int fuse_dentry_revalidate(struct inode *dir, const struct qstr *name,
 	if (inode && fuse_is_bad(inode))
 		goto invalid;
 	else if (time_before64(fuse_dentry_time(entry), get_jiffies_64()) ||
-		 (flags & (LOOKUP_EXCL | LOOKUP_REVAL | LOOKUP_RENAME_TARGET))) {
+		 (flags & (LOOKUP_REVAL | LOOKUP_RENAME_TARGET)) ||
+		 (!inode && (flags & LOOKUP_EXCL))) {
 		struct fuse_entry_out outarg;
 		FUSE_ARGS(args);
 		struct fuse_forget_link *forget;
