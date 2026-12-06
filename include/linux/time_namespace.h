@@ -19,6 +19,7 @@ struct vm_area_struct;
 struct timens_offsets {
 	struct timespec64 monotonic;
 	struct timespec64 boottime;
+	time64_t realtime;
 };
 
 struct time_namespace {
@@ -98,6 +99,16 @@ static inline void timens_sub_boottime(struct timespec64 *ts)
 	*ts = timespec64_sub(*ts, ns_offsets->boottime);
 }
 
+static inline void timens_add_realtime(struct timespec64 *ts)
+{
+	ts->tv_sec += READ_ONCE(current->nsproxy->time_ns->offsets.realtime);
+}
+
+static inline bool timens_may_set_realtime(void)
+{
+	return current->nsproxy->time_ns == &init_time_ns;
+}
+
 ktime_t do_timens_ktime_to_host(clockid_t clockid, ktime_t tim,
 				struct timens_offsets *offsets);
 
@@ -161,6 +172,12 @@ static inline u64 timens_add_boottime_ns(u64 nsec)
 }
 
 static inline void timens_sub_boottime(struct timespec64 *ts) { }
+static inline void timens_add_realtime(struct timespec64 *ts) { }
+
+static inline bool timens_may_set_realtime(void)
+{
+	return true;
+}
 
 static inline ktime_t timens_ktime_to_host(clockid_t clockid, ktime_t tim)
 {

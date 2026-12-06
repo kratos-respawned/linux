@@ -180,7 +180,9 @@ futex_init_timeout(u32 cmd, u32 op, struct timespec64 *ts, ktime_t *t)
 	*t = timespec64_to_ktime(*ts);
 	if (cmd == FUTEX_WAIT)
 		*t = ktime_add_safe(ktime_get(), *t);
-	else if (cmd != FUTEX_LOCK_PI && !(op & FUTEX_CLOCK_REALTIME))
+	else if (cmd == FUTEX_LOCK_PI || (op & FUTEX_CLOCK_REALTIME))
+		*t = timens_ktime_to_host(CLOCK_REALTIME, *t);
+	else
 		*t = timens_ktime_to_host(CLOCK_MONOTONIC, *t);
 	return 0;
 }
