@@ -1140,6 +1140,50 @@ struct fuse_backing_map {
 #define FUSE_DEV_IOC_BACKING_CLOSE	_IOW(FUSE_DEV_IOC_MAGIC, 2, uint32_t)
 #define FUSE_DEV_IOC_SYNC_INIT		_IO(FUSE_DEV_IOC_MAGIC, 3)
 
+/*
+ * Tell the kernel that names changed on the server's side.  Called on a
+ * directory of the filesystem with a path relative to it: first with
+ * FUSE_HOST_CHANGE_SNAPSHOT for every changed name, which expires what is
+ * cached for the name and returns it in .cached, then once per name with
+ * .cached as returned, which looks the name up again and reports the
+ * difference to fsnotify.  The second call returns 1 when a new directory
+ * was reported to a watcher, which needs a moment to watch it before
+ * changes inside it are reported.
+ */
+#define FUSE_HOST_CHANGE_SNAPSHOT	(1 << 0)
+#define FUSE_HOST_CHANGE_MOVED_FROM	(1 << 1)
+#define FUSE_HOST_CHANGE_MOVED_TO	(1 << 2)
+#define FUSE_HOST_CHANGE_DIR		(1 << 3)
+#define FUSE_HOST_CHANGE_NEW_DIR	(1 << 4)
+#define FUSE_HOST_CHANGE_EXISTED	(1 << 5)
+
+#define FUSE_HOST_CACHED_NONE		0
+#define FUSE_HOST_CACHED_MISSING	1
+#define FUSE_HOST_CACHED_PRESENT	2
+
+struct fuse_host_cached {
+	uint64_t	nodeid;
+	uint64_t	ino;
+	uint64_t	size;
+	int64_t		mtime;
+	int64_t		ctime;
+	uint32_t	mtimensec;
+	uint32_t	ctimensec;
+	uint32_t	mode;
+	uint32_t	uid;
+	uint32_t	gid;
+	uint32_t	state;
+};
+
+struct fuse_host_change {
+	uint64_t		path;
+	uint32_t		flags;
+	uint32_t		cookie;
+	struct fuse_host_cached	cached;
+};
+#define FUSE_IOC_HOST_CHANGE		_IOWR(FUSE_DEV_IOC_MAGIC, 64, \
+					      struct fuse_host_change)
+
 struct fuse_lseek_in {
 	uint64_t	fh;
 	uint64_t	offset;
