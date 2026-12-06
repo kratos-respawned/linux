@@ -850,6 +850,12 @@ static void get_boottime_timespec(struct timespec64 *tp)
 	timens_add_boottime(tp);
 }
 
+static void get_realtime_timespec(struct timespec64 *tp)
+{
+	ktime_get_real_ts64(tp);
+	timens_add_realtime(tp);
+}
+
 /**
  * alarmtimer_init - Initialize alarm timer code
  *
@@ -866,7 +872,7 @@ static int __init alarmtimer_init(void)
 	/* Initialize alarm bases */
 	alarm_bases[ALARM_REALTIME].base_clockid = CLOCK_REALTIME;
 	alarm_bases[ALARM_REALTIME].get_ktime = &ktime_get_real;
-	alarm_bases[ALARM_REALTIME].get_timespec = ktime_get_real_ts64;
+	alarm_bases[ALARM_REALTIME].get_timespec = get_realtime_timespec;
 	alarm_bases[ALARM_BOOTTIME].base_clockid = CLOCK_BOOTTIME;
 	alarm_bases[ALARM_BOOTTIME].get_ktime = &ktime_get_boottime;
 	alarm_bases[ALARM_BOOTTIME].get_timespec = get_boottime_timespec;

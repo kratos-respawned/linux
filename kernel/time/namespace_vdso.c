@@ -58,6 +58,7 @@ static void timens_setup_vdso_clock_data(struct vdso_clock *vc,
 	struct timens_offset *offset = vc->offset;
 	struct timens_offset monotonic = offset_from_ts(ns->offsets.monotonic);
 	struct timens_offset boottime = offset_from_ts(ns->offsets.boottime);
+	struct timens_offset realtime = { .sec = ns->offsets.realtime };
 
 	vc->seq				= 1;
 	vc->clock_mode			= VDSO_CLOCKMODE_TIMENS;
@@ -66,6 +67,29 @@ static void timens_setup_vdso_clock_data(struct vdso_clock *vc,
 	offset[CLOCK_MONOTONIC_COARSE]	= monotonic;
 	offset[CLOCK_BOOTTIME]		= boottime;
 	offset[CLOCK_BOOTTIME_ALARM]	= boottime;
+	offset[CLOCK_REALTIME]		= realtime;
+	offset[CLOCK_REALTIME_COARSE]	= realtime;
+	offset[CLOCK_TAI]		= realtime;
+}
+
+/*
+ * The realtime offset may change while tasks run in the namespace. Tasks
+ * read it without a sequence count, which is safe because it is a single
+ * word of whole seconds. Must be called with timens_offset_lock held.
+ */
+void timens_update_vdso_realtime(struct time_namespace *ns)
+{
+	struct vdso_time_data *vdata = page_address(ns->vvar_page);
+	s64 sec = ns->offsets.realtime;
+	unsigned int i;
+
+	for (i = 0; i < CS_BASES; i++) {
+		struct timens_offset *offset = vdata->clock_data[i].offset;
+
+		WRITE_ONCE(offset[CLOCK_REALTIME].sec, sec);
+		WRITE_ONCE(offset[CLOCK_REALTIME_COARSE].sec, sec);
+		WRITE_ONCE(offset[CLOCK_TAI].sec, sec);
+	}
 }
 
 struct page *find_timens_vvar_page(struct vm_area_struct *vma)

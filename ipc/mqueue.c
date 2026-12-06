@@ -39,6 +39,7 @@
 #include <linux/sched/wake_q.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/user.h>
+#include <linux/time_namespace.h>
 
 #include <net/sock.h>
 #include "util.h"
@@ -1084,7 +1085,8 @@ static int do_mq_timedsend(mqd_t mqdes, const char __user *u_msg_ptr,
 		return -EINVAL;
 
 	if (ts) {
-		expires = timespec64_to_ktime(*ts);
+		expires = timens_ktime_to_host(CLOCK_REALTIME,
+					       timespec64_to_ktime(*ts));
 		timeout = &expires;
 	}
 
@@ -1184,7 +1186,8 @@ static int do_mq_timedreceive(mqd_t mqdes, char __user *u_msg_ptr,
 	struct posix_msg_tree_node *new_leaf = NULL;
 
 	if (ts) {
-		expires = timespec64_to_ktime(*ts);
+		expires = timens_ktime_to_host(CLOCK_REALTIME,
+					       timespec64_to_ktime(*ts));
 		timeout = &expires;
 	}
 

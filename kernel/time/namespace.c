@@ -35,6 +35,11 @@ ktime_t do_timens_ktime_to_host(clockid_t clockid, ktime_t tim,
 	case CLOCK_BOOTTIME_ALARM:
 		offset = timespec64_to_ktime(ns_offsets->boottime);
 		break;
+	case CLOCK_REALTIME:
+	case CLOCK_REALTIME_ALARM:
+	case CLOCK_TAI:
+		offset = ktime_set(READ_ONCE(ns_offsets->realtime), 0);
+		break;
 	default:
 		return tim;
 	}
@@ -244,6 +249,9 @@ static void show_offset(struct seq_file *m, int clockid, struct timespec64 *ts)
 	case CLOCK_MONOTONIC:
 		clock = "monotonic";
 		break;
+	case CLOCK_REALTIME:
+		clock = "realtime";
+		break;
 	default:
 		clock = "unknown";
 		break;
@@ -255,14 +263,17 @@ void proc_timens_show_offsets(struct task_struct *p, struct seq_file *m)
 {
 	struct time_namespace *time_ns __free(time_ns) = NULL;
 	struct ns_common *ns = timens_for_children_get(p);
+	struct timespec64 realtime = {};
 
 	if (!ns)
 		return;
 
 	time_ns = to_time_ns(ns);
+	realtime.tv_sec = READ_ONCE(time_ns->offsets.realtime);
 
 	show_offset(m, CLOCK_MONOTONIC, &time_ns->offsets.monotonic);
 	show_offset(m, CLOCK_BOOTTIME, &time_ns->offsets.boottime);
+	show_offset(m, CLOCK_REALTIME, &realtime);
 }
 
 int proc_timens_set_offset(struct file *file, struct task_struct *p,
@@ -291,6 +302,12 @@ int proc_timens_set_offset(struct file *file, struct task_struct *p,
 		case CLOCK_BOOTTIME:
 			ktime_get_boottime_ts64(&tp);
 			break;
+		case CLOCK_REALTIME:
+			/* Whole seconds, so the vDSO never sees a torn offset */
+			if (off->val.tv_nsec)
+				return -EINVAL;
+			ktime_get_real_ts64(&tp);
+			break;
 		default:
 			return -EINVAL;
 		}
@@ -311,9 +328,14 @@ int proc_timens_set_offset(struct file *file, struct task_struct *p,
 	}
 
 	mutex_lock(&timens_offset_lock);
-	if (time_ns->frozen_offsets) {
-		err = -EACCES;
+	err = -EACCES;
+	if (time_ns == &init_time_ns)
 		goto out_unlock;
+
+	/* Only the realtime offset may change after a task joined */
+	for (i = 0; i < noffsets; i++) {
+		if (time_ns->frozen_offsets && offsets[i].clockid != CLOCK_REALTIME)
+			goto out_unlock;
 	}
 
 	err = 0;
@@ -329,10 +351,16 @@ int proc_timens_set_offset(struct file *file, struct task_struct *p,
 		case CLOCK_BOOTTIME:
 			offset = &time_ns->offsets.boottime;
 			break;
+		case CLOCK_REALTIME:
+			WRITE_ONCE(time_ns->offsets.realtime, off->val.tv_sec);
+			continue;
 		}
 
 		*offset = off->val;
 	}
+
+	if (time_ns->frozen_offsets)
+		timens_update_vdso_realtime(time_ns);
 
 out_unlock:
 	mutex_unlock(&timens_offset_lock);

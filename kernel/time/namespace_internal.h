@@ -10,4 +10,7 @@
  */
 extern struct mutex timens_offset_lock;
 
+struct time_namespace;
+void timens_update_vdso_realtime(struct time_namespace *ns);
+
 #endif /* _TIME_NAMESPACE_INTERNAL_H */

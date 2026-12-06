@@ -19,6 +19,7 @@
 #include <linux/clocksource.h>
 #include <linux/jiffies.h>
 #include <linux/time.h>
+#include <linux/time_namespace.h>
 #include <linux/timex.h>
 #include <linux/tick.h>
 #include <linux/stop_machine.h>
@@ -2773,6 +2774,9 @@ int do_adjtimex(struct __kernel_timex *txc)
 {
 	struct adjtimex_result result = { };
 	int ret;
+
+	if (txc->modes && !timens_may_set_realtime())
+		return -EPERM;
 
 	ret = __do_adjtimex(&tk_core, txc, &result);
 	if (ret < 0)
