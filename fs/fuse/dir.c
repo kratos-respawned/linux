@@ -1549,6 +1549,17 @@ static int fuse_perm_getattr(struct inode *inode, int mask)
 	return fuse_do_getattr(&nop_mnt_idmap, inode, NULL, NULL);
 }
 
+static int fuse_generic_permission(struct mnt_idmap *idmap,
+				   struct inode *inode, int mask)
+{
+	int owner = (inode->i_mode >> 6) & (MAY_READ | MAY_WRITE | MAY_EXEC);
+
+	if (fuse_owned_by_accessor(inode) &&
+	    !(mask & (MAY_READ | MAY_WRITE | MAY_EXEC) & ~owner))
+		return 0;
+	return generic_permission(idmap, inode, mask);
+}
+
 /*
  * Check permission.  The two basic access models of FUSE are:
  *
@@ -1594,7 +1605,7 @@ static int fuse_permission(struct mnt_idmap *idmap,
 	}
 
 	if (fc->default_permissions) {
-		err = generic_permission(idmap, inode, mask);
+		err = fuse_generic_permission(idmap, inode, mask);
 
 		/* If permission is denied, try to refresh file
 		   attributes.  This is also needed, because the root
@@ -1602,8 +1613,8 @@ static int fuse_permission(struct mnt_idmap *idmap,
 		if (err == -EACCES && !refreshed) {
 			err = fuse_perm_getattr(inode, mask);
 			if (!err)
-				err = generic_permission(idmap,
-							 inode, mask);
+				err = fuse_generic_permission(idmap,
+							      inode, mask);
 		}
 
 		/* Note: the opposite of the above test does not
@@ -1961,7 +1972,8 @@ int fuse_do_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 	bool fault_blocked = false;
 	u64 attr_version;
 
-	if (!fc->default_permissions)
+	/* The caller owns a file owned by its accessor: no owner checks apply. */
+	if (!fc->default_permissions || fuse_owned_by_accessor(inode))
 		attr->ia_valid |= ATTR_FORCE;
 
 	err = setattr_prepare(idmap, dentry, attr);
@@ -2192,6 +2204,7 @@ static int fuse_getattr(struct mnt_idmap *idmap,
 {
 	struct inode *inode = d_inode(path->dentry);
 	struct fuse_conn *fc = get_fuse_conn(inode);
+	int err;
 
 	if (fuse_is_bad(inode))
 		return -EIO;
@@ -2209,7 +2222,14 @@ static int fuse_getattr(struct mnt_idmap *idmap,
 		return -EACCES;
 	}
 
-	return fuse_update_get_attr(idmap, inode, NULL, stat, request_mask, flags);
+	err = fuse_update_get_attr(idmap, inode, NULL, stat, request_mask, flags);
+	if (err)
+		return err;
+	if (__kuid_val(stat->uid) == FUSE_ACCESSOR_ID)
+		stat->uid = current_fsuid();
+	if (__kgid_val(stat->gid) == FUSE_ACCESSOR_ID)
+		stat->gid = current_fsgid();
+	return 0;
 }
 
 static const struct inode_operations fuse_dir_inode_operations = {

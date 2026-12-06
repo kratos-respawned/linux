@@ -253,6 +253,8 @@ void fuse_change_attributes_common(struct inode *inode, struct fuse_attr *attr,
 	set_nlink(inode, attr->nlink);
 	inode->i_uid     = make_kuid(fc->user_ns, attr->uid);
 	inode->i_gid     = make_kgid(fc->user_ns, attr->gid);
+	inode_set_flags(inode, attr->uid == FUSE_ACCESSOR_ID ? S_ANY_OWNER : 0,
+			S_ANY_OWNER);
 	inode->i_blocks  = attr->blocks;
 
 	/* Sanitize nsecs */

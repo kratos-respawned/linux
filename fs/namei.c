@@ -3224,6 +3224,8 @@ int __check_sticky(struct mnt_idmap *idmap, struct inode *dir,
 {
 	kuid_t fsuid = current_fsuid();
 
+	if (IS_ANY_OWNER(inode))
+		return 0;
 	if (vfsuid_eq_kuid(i_uid_into_vfsuid(idmap, inode), fsuid))
 		return 0;
 	if (vfsuid_eq_kuid(i_uid_into_vfsuid(idmap, dir), fsuid))
