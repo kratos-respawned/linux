@@ -1509,6 +1509,12 @@ static int virtio_fs_enqueue_req(struct virtio_fs_vq *fsvq,
 	if (!in_flight)
 		inc_in_flight_req(fsvq);
 	notify = virtqueue_kick_prepare(vq);
+	/*
+	 * The sender of a waiting request reaps the used ring itself right
+	 * after the notification, which turns the interrupt back on.
+	 */
+	if (!in_flight && !test_bit(FR_BACKGROUND, &req->flags))
+		virtqueue_disable_cb(vq);
 
 	spin_unlock(&fsvq->lock);
 
