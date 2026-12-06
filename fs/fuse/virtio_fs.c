@@ -851,10 +851,8 @@ static void virtio_fs_complete_req_work(struct work_struct *work)
 	kfree(w);
 }
 
-static void virtio_fs_requests_done_work(struct work_struct *work)
+static void virtio_fs_complete_requests(struct virtio_fs_vq *fsvq)
 {
-	struct virtio_fs_vq *fsvq = container_of(work, struct virtio_fs_vq,
-						 done_work);
 	struct fuse_pqueue *fpq = &fsvq->fud->pq;
 	struct virtqueue *vq = fsvq->vq;
 	struct fuse_req *req;
@@ -902,6 +900,14 @@ static void virtio_fs_requests_done_work(struct work_struct *work)
 	if (!list_empty(&fsvq->queued_reqs))
 		schedule_work(&fsvq->dispatch_work);
 	spin_unlock(&fsvq->lock);
+}
+
+static void virtio_fs_requests_done_work(struct work_struct *work)
+{
+	struct virtio_fs_vq *fsvq = container_of(work, struct virtio_fs_vq,
+						 done_work);
+
+	virtio_fs_complete_requests(fsvq);
 }
 
 static void virtio_fs_map_queues(struct virtio_device *vdev, struct virtio_fs *fs)
@@ -1524,6 +1530,7 @@ out:
 
 static void virtio_fs_send_req(struct fuse_iqueue *fiq, struct fuse_req *req)
 {
+	bool waiting = !test_bit(FR_BACKGROUND, &req->flags);
 	unsigned int queue_id;
 	struct virtio_fs *fs;
 	struct virtio_fs_vq *fsvq;
@@ -1566,6 +1573,13 @@ static void virtio_fs_send_req(struct fuse_iqueue *fiq, struct fuse_req *req)
 		spin_unlock(&fsvq->lock);
 		return;
 	}
+
+	/*
+	 * A device that serves the queue in the notifying vCPU has already
+	 * answered, so complete here instead of waiting for the interrupt.
+	 */
+	if (waiting)
+		virtio_fs_complete_requests(fsvq);
 }
 
 static const struct fuse_iqueue_ops virtio_fs_fiq_ops = {
