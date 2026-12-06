@@ -2645,6 +2645,9 @@ bool inode_owner_or_capable(struct mnt_idmap *idmap,
 	vfsuid_t vfsuid;
 	struct user_namespace *ns;
 
+	if (IS_ANY_OWNER(inode))
+		return true;
+
 	vfsuid = i_uid_into_vfsuid(idmap, inode);
 	if (vfsuid_eq_kuid(vfsuid, current_fsuid()))
 		return true;

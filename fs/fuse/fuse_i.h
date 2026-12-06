@@ -1038,6 +1038,17 @@ static inline bool fuse_is_bad(struct inode *inode)
 	return unlikely(test_bit(FUSE_I_BAD, &get_fuse_inode(inode)->state));
 }
 
+/*
+ * Owner the server reports for a file that whoever accesses it may treat as
+ * its own: a host user's file shared into the guest.
+ */
+#define FUSE_ACCESSOR_ID ((u32)-2)
+
+static inline bool fuse_owned_by_accessor(const struct inode *inode)
+{
+	return __kuid_val(inode->i_uid) == FUSE_ACCESSOR_ID;
+}
+
 static inline struct folio **fuse_folios_alloc(unsigned int nfolios, gfp_t flags,
 					       struct fuse_folio_desc **desc)
 {
