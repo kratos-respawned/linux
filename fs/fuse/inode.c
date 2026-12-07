@@ -391,9 +391,11 @@ static void fuse_change_attributes_i(struct inode *inode, struct fuse_attr *attr
 
 			/*
 			 * Auto inval mode also checks and invalidates if mtime
-			 * has changed.
+			 * has changed, unless the server says the change is
+			 * this client's own write, which the pages already hold.
 			 */
-			if (!timespec64_equal(&old_mtime, &new_mtime))
+			if (!timespec64_equal(&old_mtime, &new_mtime) &&
+			    !(attr->flags & FUSE_ATTR_OWN_WRITE))
 				inval = true;
 		}
 
