@@ -1257,9 +1257,19 @@ static ssize_t fuse_fill_write_pages(struct fuse_io_args *ia,
 		if (offset == folio_size(folio))
 			offset = 0;
 
-		/* If we copied full folio, mark it uptodate */
-		if (tmp == folio_size(folio))
+		/*
+		 * A full folio is uptodate, and so is one that starts at or
+		 * past the end of the file: all it can hold is this write.
+		 */
+		if (tmp == folio_size(folio)) {
 			folio_mark_uptodate(folio);
+		} else if (!folio_test_uptodate(folio) &&
+			   folio_pos(folio) >= i_size_read(mapping->host)) {
+			folio_zero_segment(folio, 0, folio_offset);
+			folio_zero_segment(folio, folio_offset + tmp,
+					   folio_size(folio));
+			folio_mark_uptodate(folio);
+		}
 
 		if (folio_test_uptodate(folio)) {
 			folio_unlock(folio);
